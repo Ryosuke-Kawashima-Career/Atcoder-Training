@@ -1,27 +1,27 @@
 use proconio::input;
 use std::collections::BTreeMap;
+// ABC486D
+// Q. monsters = (level, stamina consumption). The player's initial level is 1. Find out the minimum stamina consumption.
+// A. DP implemented by Binary map
 fn main() {
     input!{n: usize, lp: [(usize, usize); n]}
-    // let mut curr_level: usize = 1;
     // dp[key=level] = minimum stamina
     let mut dp: BTreeMap<usize, usize> = BTreeMap::new();
     dp.insert(1, 0);
-    for i in 0..n-1 {
-        let mut next_dp = dp.clone();
-        for (&level, &min_stamina) in dp.iter() {
-            if level >= lp[i].0 {
-                if next_dp.contains_key(&(level+1)) {
-                    let curr_stamina = next_dp[&(level+1)];
-                    next_dp.insert(level+1, curr_stamina.min(min_stamina+lp[i].1));
-                } else {
-                    next_dp.insert(level+1, min_stamina + lp[i].1);
-                }
-            }
+    for &(required_level, cost) in &lp[..n - 1] {
+        let eligible_states: Vec<_> = dp
+            .range(required_level..)
+            .map(|(&level, &stamina)| (level, stamina))
+            .collect();
+        for (level, stamina) in eligible_states {
+            let next_stamina = stamina + cost;
+            dp.entry(level + 1)
+                .and_modify(|best| *best = (*best).min(next_stamina))
+                .or_insert(next_stamina);
         }
-        dp = next_dp;
     }
     let mut min_stamina: usize = usize::MAX;
-    for (&level, &stamina) in dp.range(lp[n-1].0..) {
+    for (_, &stamina) in dp.range(lp[n-1].0..) {
         min_stamina = min_stamina.min(stamina + lp[n-1].1);
     }
     if min_stamina == usize::MAX {
