@@ -1,5 +1,8 @@
 use proconio::{input, marker::Usize1};
-
+// Typical CP Problem 68
+// Q. You are given a[x] + a[x+1] = value. Judge if it is impossible to identify the value of a[y] when given the value of a[x]
+// A. Segment tree for getting alternating sum of b[i] = a[i] + a[i+1]
+// If we are given a[x] = v, we can find a[y] if and only if there is a path between x and y and the length of the path is odd.
 fn main() {
     input! {
         n: usize,
