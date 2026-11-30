@@ -3,6 +3,12 @@ use std::time::Instant;
 
 const MAX_CARDS: usize = 60;
 const LIMIT: u64 = 1 << 20;
+// Wall-clock budget for the whole search (AtCoder machines are slower than
+// a dev box, so leave headroom under the judge's limit).
+const TIME_LIMIT: f64 = 1.80;
+// Secondary, deterministic ceiling: keeps a pathological input from
+// overshooting if the clock is read rarely.
+const WORK_CAP: u64 = 40_000_000;
 
 // Each subset of the scaled cards contributes one full block of sums from
 // the binary cards. Shifted cards add translated copies of those blocks.
@@ -131,76 +137,17 @@ impl Distribution {
     }
 }
 
-// Exact representation of `missing` as a sum of `extra` ladder values.
-// Correction card i gets weight `threshold + 1 - length_i`, contributing
-// `dist.count_length(length_i)` subsets. Any two corrections must not fit
-// together, which means `length_i + length_j <= threshold + 1`.
-fn fit_exact(
-    dist: &Distribution,
-    lengths: &mut [u64],
-    index: usize,
-    extra: usize,
-    remain: u64,
-    hi: u64,
-    threshold: u64,
-    unbounded: bool,
-    budget: &mut u64,
-) -> bool {
-    if remain == 0 {
-        for slot in lengths[index..extra].iter_mut() {
-            *slot = 0;
-        }
-        return true;
-    }
-    if index == extra || hi == 0 || *budget == 0 {
-        return false;
-    }
-    let slots = (extra - index) as u64;
-    let mut length = dist.floor_length(remain).min(hi);
-    while length >= 1 {
-        *budget -= 1;
-        if *budget == 0 {
-            return false;
-        }
-        let added = dist.count_length(length);
-        if added == 0 || slots.saturating_mul(added) < remain {
-            // Every shorter length adds even less, so give up on this branch.
-            return false;
-        }
-        lengths[index] = length;
-        let next_hi = if unbounded {
-            hi.min(length)
-        } else if index == 0 {
-            hi.min(length).min((threshold + 1).saturating_sub(length))
-        } else {
-            hi.min(length)
-        };
-        if fit_exact(
-            dist,
-            lengths,
-            index + 1,
-            extra,
-            remain - added,
-            next_hi,
-            threshold,
-            unbounded,
-            budget,
-        ) {
-            return true;
-        }
-        length -= 1;
-    }
-    false
-}
-
 struct Deadline {
     start: Instant,
     limit: f64,
+    work_cap: u64,
 }
 
 impl Deadline {
-    fn expired(&self) -> bool {
-        self.start.elapsed().as_secs_f64() > self.limit
+    // Deterministic work budget first so the result never depends on machine
+    // load; the wall clock is only a safety net.
+    fn out_of_budget(&self, work: u64) -> bool {
+        work > self.work_cap || self.start.elapsed().as_secs_f64() > self.limit
     }
 }
 
@@ -208,6 +155,7 @@ struct Answer {
     error: u64,
     threshold: u64,
     weights: Vec<u64>,
+    work: u64,
 }
 
 struct Target {
@@ -327,8 +275,8 @@ impl Target {
         required: u64,
         complement_inner: bool,
         refinement: bool,
-        exact: u64,
     ) {
+        best.work += 3;
         let extra = small_n - dist.size();
         let full_count = dist.total_count();
         if required > (extra as u64 + 1) * full_count {
@@ -336,7 +284,7 @@ impl Target {
         }
         let base_length = dist.floor_length(required);
         const OFFSETS: &[u64] = &[0, 1, 2, 3, 5, 8, 13, 21];
-        let mut thresholds = [0; 24];
+        let mut thresholds = [0; 44];
         let mut used = 0;
         for &offset in OFFSETS {
             if offset >= base_length || (offset > 0 && extra == 0) {
@@ -377,15 +325,34 @@ impl Target {
             } else {
                 &[(0, 1), (1, 16), (1, 8), (1, 4), (1, 2), (3, 4), (7, 8)]
             };
+            // Both candidate sweeps are increasing, so comparing against the
+            // previous entry is enough; a full scan here costs O(used) per fit
+            // call and fit is the hot loop.
+            let mut last = u64::MAX;
             for &(numerator, denominator) in fractions {
                 let threshold = low + span * numerator / denominator;
-                if !thresholds[..used].contains(&threshold) {
+                if used < thresholds.len() && threshold != last {
                     thresholds[used] = threshold;
                     used += 1;
+                    last = threshold;
+                }
+            }
+            // The score is logarithmic in k, so cutoffs just above the smallest
+            // feasible one are worth far more than evenly spaced ones.
+            for off in [1_u64, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233] {
+                let threshold = low + off;
+                if threshold >= base_length {
+                    break;
+                }
+                if used < thresholds.len() && threshold != last {
+                    thresholds[used] = threshold;
+                    used += 1;
+                    last = threshold;
                 }
             }
         }
         for &threshold in &thresholds[..used] {
+            best.work += 1;
             let full = threshold == dist.total_weight();
             let gap = if extra >= 2 {
                 // The weights of any two correction cards sum to at least k + 1.
@@ -428,48 +395,6 @@ impl Target {
                 + (extra - 1) as u64 * dist.count_length(threshold.div_ceil(2));
             if !full && missing.saturating_sub(capacity) > best.error {
                 continue;
-            }
-            // Try to place the corrections exactly before falling back to greedy.
-            if exact > 0 {
-                let mut lengths = [0; MAX_CARDS];
-                let hi = if full { LIMIT + 1 } else { threshold };
-                let mut budget = exact;
-                if fit_exact(
-                    dist,
-                    &mut lengths,
-                    0,
-                    extra,
-                    missing,
-                    hi,
-                    threshold,
-                    full,
-                    &mut budget,
-                ) {
-                    let local = if full {
-                        let mut largest = 0;
-                        let mut second = 0;
-                        for &length in &lengths[..extra] {
-                            if length >= largest {
-                                second = largest;
-                                largest = length;
-                            } else {
-                                second = second.max(length);
-                            }
-                        }
-                        threshold.max(if second == 0 { largest } else { largest + second - 1 })
-                    } else {
-                        threshold
-                    };
-                    self.consider(
-                        best,
-                        dist,
-                        small_n,
-                        local,
-                        &lengths[..extra],
-                        complement_inner,
-                        0,
-                    );
-                }
             }
             let greedy_attempts = if extra == 1 { 1 } else { OFFSETS.len() };
             let balanced_attempts = if full || extra < 2 { 0 } else { 4 };
@@ -567,6 +492,7 @@ fn solve(n: usize, required: u64) -> Answer {
         error: required.abs_diff(n as u64 + 1),
         threshold: 1,
         weights: vec![1; n],
+        work: 0,
     };
     let universe = 1 << n;
     if required <= n as u64 + 1 {
@@ -576,6 +502,7 @@ fn solve(n: usize, required: u64) -> Answer {
             error: 0,
             threshold: 1,
             weights,
+            work: 0,
         };
     }
     if required == universe - 1 {
@@ -583,6 +510,7 @@ fn solve(n: usize, required: u64) -> Answer {
             error: 0,
             threshold: n as u64 - 1,
             weights: vec![1; n],
+            work: 0,
         };
     }
     let mut targets = Vec::new();
@@ -602,18 +530,20 @@ fn solve(n: usize, required: u64) -> Answer {
             }
         }
     }
+    // Cheapest families first so a tight budget still buys the best of them,
+    // then the wider tables while time is left.
     let deadline = Deadline {
         start: Instant::now(),
-        limit: 1.70,
+        limit: TIME_LIMIT,
+        work_cap: WORK_CAP,
     };
-    // Cheap passes first; each later pass only survives the pruning when it can
-    // still improve on the best threshold found so far.
-    search(&targets, &mut best, false, 0, &deadline);
-    search(&targets, &mut best, true, 0, &deadline);
-    search_two_shifts(&targets, &mut best, 0, &deadline);
-    search(&targets, &mut best, false, 3_000, &deadline);
-    search(&targets, &mut best, true, 8_000, &deadline);
-    search_two_shifts(&targets, &mut best, 3_000, &deadline);
+    search(&targets, &mut best, false, false, &deadline);
+    search_two_shifts(&targets, &mut best, false, &deadline);
+    search(&targets, &mut best, true, false, &deadline);
+    search_two_shifts(&targets, &mut best, true, &deadline);
+    search_three_shifts(&targets, &mut best, &deadline);
+    search(&targets, &mut best, false, true, &deadline);
+    search(&targets, &mut best, true, true, &deadline);
     best
 }
 
@@ -621,12 +551,12 @@ fn search(
     targets: &[(Target, usize, u64, bool)],
     best: &mut Answer,
     refinement: bool,
-    exact: u64,
+    wide: bool,
     deadline: &Deadline,
 ) {
     let n = targets[0].0.n;
     for m in (0..=n).rev() {
-        if deadline.expired() {
+        if deadline.out_of_budget(best.work) {
             return;
         }
         let cases: Vec<_> = targets
@@ -639,6 +569,9 @@ fn search(
             continue;
         }
         for binary_cards in 0..=m.min(17) {
+            if deadline.out_of_budget(best.work) {
+                return;
+            }
             let groups = m - binary_cards;
             let shapes: &[(usize, usize)] = if refinement {
                 &[
@@ -683,6 +616,9 @@ fn search(
                 ]
             };
             for &(heavy, factor) in shapes {
+                if deadline.out_of_budget(best.work) {
+                    return;
+                }
                 if heavy >= groups && heavy != 0 {
                     continue;
                 }
@@ -691,15 +627,61 @@ fn search(
                 }
                 let mut weights = vec![1; groups];
                 weights[..heavy].fill(factor);
-                let dist = Distribution::new(binary_cards, weights, &[]);
+                best.work += 250;
+                    let dist = Distribution::new(binary_cards, weights, &[]);
                 for &(target, small_n, count, flipped) in &cases {
-                    target.fit(best, &dist, *small_n, *count, *flipped, refinement, exact);
+                    if deadline.out_of_budget(best.work) {
+                        return;
+                    }
+                    target.fit(best, &dist, *small_n, *count, *flipped, refinement);
+                }
+            }
+            if wide && groups >= 4 {
+                // Three distinct unit weights widen the reachable coarse shapes.
+                const TRIPLES: &[(usize, usize, usize, usize)] = &[
+                    (1, 4, 2, 2),
+                    (1, 8, 2, 2),
+                    (2, 4, 2, 2),
+                    (1, 4, 3, 2),
+                    (2, 8, 4, 2),
+                    (1, 9, 3, 3),
+                    (2, 9, 3, 3),
+                    (1, 16, 2, 4),
+                    (2, 16, 4, 4),
+                    (1, 3, 2, 2),
+                    (1, 5, 2, 2),
+                    (1, 6, 3, 2),
+                    (1, 7, 2, 3),
+                    (3, 8, 3, 2),
+                    (1, 5, 3, 3),
+                    (2, 5, 4, 3),
+                    (1, 27, 3, 9),
+                    (1, 32, 4, 8),
+                ];
+                for &(h2, f2, h1, f1) in TRIPLES {
+                    if deadline.out_of_budget(best.work) {
+                        return;
+                    }
+                    if h2 + h1 >= groups || (f2 as u64) << binary_cards > LIMIT || groups == 0 {
+                        continue;
+                    }
+                    let mut weights = vec![1; groups];
+                    weights[..h2].fill(f2);
+                    weights[h2..h2 + h1].fill(f1);
+                    best.work += 250;
+                    let dist = Distribution::new(binary_cards, weights, &[]);
+                    for &(target, small_n, count, flipped) in &cases {
+                        if deadline.out_of_budget(best.work) {
+                            return;
+                        }
+                        target.fit(best, &dist, *small_n, *count, *flipped, refinement);
+                    }
                 }
             }
             if binary_cards >= 3 && groups >= 8 {
                 let block_size = 1_u64 << binary_cards;
-                let layouts: &[(usize, usize, u64)] = if refinement {
-                    &[
+                let mut layouts: Vec<(usize, usize, u64)> = if refinement {
+                    vec![
                         (0, 1, block_size + block_size / 4),
                         (0, 1, block_size + block_size / 3),
                         (0, 1, block_size + block_size * 2 / 3),
@@ -723,7 +705,7 @@ fn search(
                         (3, 3, 7 * block_size - 1),
                     ]
                 } else {
-                    &[
+                    vec![
                         (0, 1, block_size + 1),
                         (0, 1, block_size + block_size / 2),
                         (0, 1, 2 * block_size - 1),
@@ -734,12 +716,38 @@ fn search(
                         (4, 3, 2 * block_size + 1),
                     ]
                 };
-                for &(heavy, factor, shift) in layouts {
+                if wide {
+                    layouts.extend_from_slice(&[
+                        (0, 1, block_size / 2 + 1),
+                        (0, 1, block_size + block_size / 8),
+                        (0, 1, 2 * block_size + block_size / 2),
+                        (0, 1, 7 * block_size - 1),
+                        (1, 2, block_size + block_size / 2),
+                        (2, 2, 3 * block_size + 1),
+                        (3, 2, block_size + block_size / 2),
+                        (5, 2, 2 * block_size - 1),
+                        (1, 3, block_size + block_size / 3),
+                        (3, 3, 2 * block_size + block_size / 2),
+                        (5, 3, block_size + 1),
+                        (1, 4, 2 * block_size - 1),
+                        (3, 4, 2 * block_size + block_size / 3),
+                        (6, 4, block_size + block_size / 4),
+                        (2, 5, block_size + 1),
+                        (4, 5, 2 * block_size - 1),
+                        (2, 6, 3 * block_size / 2),
+                        (4, 8, 2 * block_size + 1),
+                    ]);
+                }
+                for &(heavy, factor, shift) in &layouts {
                     let mut weights = vec![1; groups - 1];
                     weights[..heavy].fill(factor);
+                    best.work += 250;
                     let dist = Distribution::new(binary_cards, weights, &[shift]);
                     for &(target, small_n, count, flipped) in &cases {
-                        target.fit(best, &dist, *small_n, *count, *flipped, refinement, exact);
+                        if deadline.out_of_budget(best.work) {
+                            return;
+                        }
+                        target.fit(best, &dist, *small_n, *count, *flipped, refinement);
                     }
                 }
             }
@@ -747,15 +755,14 @@ fn search(
     }
 }
 
-fn search_two_shifts(
+fn search_three_shifts(
     targets: &[(Target, usize, u64, bool)],
     best: &mut Answer,
-    exact: u64,
     deadline: &Deadline,
 ) {
     let n = targets[0].0.n;
-    for m in (32..=n).rev() {
-        if deadline.expired() {
+    for m in (34..=n).rev() {
+        if deadline.out_of_budget(best.work) {
             return;
         }
         let cases: Vec<_> = targets
@@ -767,23 +774,120 @@ fn search_two_shifts(
         if cases.is_empty() {
             continue;
         }
-        for binary_cards in 4..=m.min(16) {
-            let block = 1 << binary_cards;
-            for (heavy, factor) in [(0, 1), (2, 2), (4, 2), (4, 3)] {
-                let mut units = vec![1; m - binary_cards - 2];
+        for binary_cards in 4..=m.min(15) {
+            if deadline.out_of_budget(best.work) {
+                return;
+            }
+            let block = 1_u64 << binary_cards;
+            for (heavy, factor) in [(0, 1), (2, 2), (4, 3)] {
+                if deadline.out_of_budget(best.work) {
+                    return;
+                }
+                if m < binary_cards + 3 + heavy.max(1) {
+                    continue;
+                }
+                let mut units = vec![1; m - binary_cards - 3];
                 units[..heavy].fill(factor);
                 for shifts in [
-                    [block + 1, block + block / 2],
-                    [block + 1, 2 * block - 1],
-                    [block / 2, 2 * block - 1],
-                    [block + block / 3, 2 * block + 1],
-                    [2 * block + 1, 3 * block - 1],
-                    [block + block / 2, 4 * block - 1],
-                    [block / 2 + 1, block + block / 3],
+                    [block + 1, block + block / 2, 2 * block - 1],
+                    [block / 2 + 1, block + 1, 2 * block + 1],
+                    [block + block / 3, 2 * block - 1, 3 * block + 1],
+                    [block / 2, block + block / 2, 2 * block + block / 2],
+                    [block + 1, 2 * block + 1, 4 * block - 1],
+                    [3 * block / 4, block + block / 4, 2 * block + block / 2],
                 ] {
+                    if deadline.out_of_budget(best.work) {
+                        return;
+                    }
+                    best.work += 250;
                     let dist = Distribution::new(binary_cards, units.clone(), &shifts);
                     for &(target, small_n, count, flipped) in &cases {
-                        target.fit(best, &dist, *small_n, *count, *flipped, false, exact);
+                        if deadline.out_of_budget(best.work) {
+                            return;
+                        }
+                        target.fit(best, &dist, *small_n, *count, *flipped, false);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn search_two_shifts(
+    targets: &[(Target, usize, u64, bool)],
+    best: &mut Answer,
+    wide: bool,
+    deadline: &Deadline,
+) {
+    let n = targets[0].0.n;
+    let m_low = if wide { 22 } else { 32 };
+    for m in (m_low..=n).rev() {
+        if deadline.out_of_budget(best.work) {
+            return;
+        }
+        let cases: Vec<_> = targets
+            .iter()
+            .filter(|(_, small_n, count, _)| {
+                *small_n >= m && *count <= (1_u64 << m) * (*small_n - m + 1) as u64
+            })
+            .collect();
+        if cases.is_empty() {
+            continue;
+        }
+        for binary_cards in (if wide { 3 } else { 4 })..=m.min(16) {
+            if deadline.out_of_budget(best.work) {
+                return;
+            }
+            let block = 1 << binary_cards;
+            let profiles: &[(usize, usize)] = if wide {
+                &[(1, 2), (3, 2), (6, 2), (2, 3), (6, 3), (2, 4), (4, 4), (3, 5), (5, 8)]
+            } else {
+                &[(0, 1), (2, 2), (4, 2), (4, 3)]
+            };
+            for &(heavy, factor) in profiles {
+                if deadline.out_of_budget(best.work) {
+                    return;
+                }
+                if m < binary_cards + 2 + heavy.max(1) {
+                    continue;
+                }
+                let mut units = vec![1; m - binary_cards - 2];
+                units[..heavy].fill(factor);
+                let pairs: &[[u64; 2]] = if wide {
+                    &[
+                        [block / 2 + 1, 2 * block - 1],
+                        [block + block / 4, 2 * block + block / 2],
+                        [3 * block / 4, block + block / 2],
+                        [block + 1, 3 * block - 1],
+                        [2 * block - 1, 3 * block + 1],
+                        [block / 3, block + block / 2],
+                        [block + block / 2, 2 * block + block / 2],
+                        [block / 4 + 1, block + block / 4],
+                        [block + block / 3, 3 * block / 2],
+                        [2 * block + block / 3, 4 * block - 1],
+                    ]
+                } else {
+                    &[
+                        [block + 1, block + block / 2],
+                        [block + 1, 2 * block - 1],
+                        [block / 2, 2 * block - 1],
+                        [block + block / 3, 2 * block + 1],
+                        [2 * block + 1, 3 * block - 1],
+                        [block + block / 2, 4 * block - 1],
+                        [block / 2 + 1, block + block / 3],
+                    ]
+                };
+                for &shifts in pairs {
+                    if deadline.out_of_budget(best.work) {
+                        return;
+                    }
+                    best.work += 250;
+                    let dist = Distribution::new(binary_cards, units.clone(), &shifts);
+                    for &(target, small_n, count, flipped) in &cases {
+                        if deadline.out_of_budget(best.work) {
+                            return;
+                        }
+                        target.fit(best, &dist, *small_n, *count, *flipped, false);
                     }
                 }
             }
