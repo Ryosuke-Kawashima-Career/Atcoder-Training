@@ -37,30 +37,43 @@ impl Solver {
 
     // Returns `false` if a cycle is detected (no topological order exists).
     fn dfs(&mut self) -> bool {
-        // TODO 1: Base case — if `self.cur_perm.len() == self.n`,
-        //         we found a complete valid permutation!
-        //         Push `self.cur_perm.clone()` to `self.answers` and return `true`.
+        if self.cur_perm.len() == self.n {
+            self.answers.push(self.cur_perm.clone());
+            return true;
+        }
+        if self.zero_indeg.is_empty() {
+            return false;
+        }
 
-        // TODO 2: Cycle check — if `self.zero_indeg.is_empty()`,
-        //         no vertex can be placed next, meaning the graph has a cycle.
-        //         Return `false` immediately to abort the entire search.
-
-        // TODO 3: Branch over available vertices in `self.zero_indeg`.
-        //         Loop `i` over `(0..self.zero_indeg.len()).rev()`:
-        //         - If `self.answers.len() == self.k`, return `true` (we have enough!).
-        //         - Pick `u = self.zero_indeg.swap_remove(i)` (O(1) removal!) and push `u` to `self.cur_perm`.
-        //         - For each `&v` in `&self.graph[u]`:
-        //             decrement `self.indeg[v]`; if it becomes 0, push `v` to `self.zero_indeg`
-        //             and count how many vertices were added (`added += 1`).
-        //         - Recurse: `if !self.dfs() { return false; }`
-        //         - Backtrack (undo in O(deg(u))!):
-        //             1. Pop `added` elements from `self.zero_indeg`.
-        //             2. Increment `self.indeg[v]` back for each `&v` in `&self.graph[u]`.
-        //             3. Pop `u` from `self.cur_perm`.
-        //             4. Push `u` back to `self.zero_indeg` and swap index `i` with the last index
-        //                so `self.zero_indeg` is restored to its exact state before this iteration.
-
-        todo!("Implement Kahn + Backtracking DFS for Typical90 071");
+        // permutation
+        for i in (0..self.zero_indeg.len()).rev() {
+            if self.answers.len() == self.k {
+                return true;
+            }
+            let u = self.zero_indeg.swap_remove(i);
+            self.cur_perm.push(u);
+            let mut added: usize = 0;
+            for &v in &self.graph[u] {
+                self.indeg[v] -= 1;
+                if self.indeg[v] == 0 {
+                    self.zero_indeg.push(v);
+                    added += 1;
+                }
+            }
+            if !self.dfs() {
+                return false;
+            }
+            let current_len = self.zero_indeg.len();
+            self.zero_indeg.truncate(current_len - added);
+            for &v in &self.graph[u] {
+                self.indeg[v] += 1;
+            }
+            self.zero_indeg.push(u);
+            let last = self.zero_indeg.len() - 1;
+            self.zero_indeg.swap(i, last);
+            self.cur_perm.pop();
+        }
+        true
     }
 }
 
@@ -75,7 +88,17 @@ fn main() {
     let mut solver = Solver::new(n, k, &ab);
     solver.dfs();
 
-    // TODO 4: If `solver.answers.len() < k`, print "-1".
-    //         Otherwise, print each permutation in `solver.answers` as 1-indexed
-    //         space-separated integers (one permutation per line).
+    if solver.answers.len() < k {
+        println!("-1");
+    } else {
+        for perm in solver.answers.iter() {
+            println!(
+                "{}",
+                perm.iter()
+                    .map(|&x| (x + 1).to_string())
+                    .collect::<Vec<String>>()
+                    .join(" ")
+            );
+        }
+    }
 }
