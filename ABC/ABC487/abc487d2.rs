@@ -1,5 +1,7 @@
 use proconio::input;
-
+// ABC487D
+// Q. Move the points of s twice the most.
+// A. judge it is possible to make the pattern of `t`.
 fn main() {
     input! {
         n: usize,
