@@ -7,9 +7,11 @@ fn main() {
     input! {n: usize, d: usize, a: [usize; n]}
     let mut count: usize = 0;
     let bits: usize = 1 << n;
+    // count the number of violations
     for bit in 0..bits {
         let mut occupied_bits: usize = 0;
         let mut conditions: usize = 0;
+        // Register the place where the digit should be zero to violate all the values in a[i].
         for i in 0..n {
             if bit >> i & 1 == 1 {
                 occupied_bits |= a[i];
