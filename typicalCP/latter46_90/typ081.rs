@@ -1,6 +1,8 @@
 use proconio::input;
 const LIMIT: usize = 5_000;
-// binary search by values
+// Typical CP Problem 081
+// Q. what is max team size that satisfies conditions that the difference between max and min values are within `k`
+// A. binary search by minimum values + 2D prefix sum
 fn main() {
     input! {n: usize, k: usize, ab: [(usize, usize); n]}
     let mut prefix: Vec<Vec<usize>> = vec![vec![0; LIMIT + 1]; LIMIT + 1];
