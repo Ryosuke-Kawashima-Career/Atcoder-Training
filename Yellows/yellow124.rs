@@ -32,14 +32,15 @@ impl Solver {
         //          Why? Cutting it (cost 1) = unfriending `a` and `b`.
         //          Hint: Call `solver.add_edge(a, b, 1)` and `solver.add_edge(b, a, 1)`.
         for &(a, b) in edges {
-            let _ = (a, b); // replace with `add_edge` calls
+            solver.add_edge(a, b, 1);
+            solver.add_edge(b, a, 1);
         }
 
         // TODO 2b: For each marked girl `p`, add a DIRECTED capacity-1 edge `p -> n` (sink).
         //          Why directed? Changing `p`'s password (cost 1) stops `p` from reading
         //          the message, without stopping Takahashi from traversing through `p`.
         for &p in marked_girls {
-            let _ = p; // replace with `solver.add_edge(p, n, 1)`
+            solver.add_edge(p, n, 1);
         }
 
         solver
@@ -52,8 +53,12 @@ impl Solver {
         //           let fwd_idx = self.graph[from].len();
         //           let rev_idx = self.graph[to].len();
         //           (careful: push forward first, then reverse with `rev: fwd_idx`)
-        let _ = (from, to, cap);
-        todo!("Implement add_edge with forward/reverse edge indices");
+        let fwd_idx: usize = self.graph[from].len();
+        let rev_idx: usize = self.graph[to].len();
+        let fwd_edge: (usize, usize, usize) = (to, cap, rev_idx);
+        let rev_edge: (usize, usize, usize) = (from, 0, fwd_idx);
+        self.graph[from].push(fwd_edge);
+        self.graph[to].push(rev_edge);
     }
 
     /// Step A of each Dinic phase: build the Level Graph via BFS.
@@ -65,8 +70,6 @@ impl Solver {
         //        For each `edge` in `&self.graph[u]`:
         //          ONLY traverse if `edge.cap > 0` AND `self.level[edge.to] == usize::MAX`!
         //          Set `self.level[edge.to] = self.level[u] + 1` and push `edge.to`.
-        let _ = source;
-        todo!("Implement BFS level graph construction");
     }
 
     /// Step B of each Dinic phase: push flow along shortest paths in the Level Graph.
