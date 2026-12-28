@@ -1,5 +1,7 @@
 use std::io::{self, Read};
-
+// Principle A49
+// Q. Given operations (p_i, q_i, r_i) add 1 or sub 1 for 20 times. Get the maximum values of the number of elements == 0
+// A. Beam Search
 const N: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,7 +144,8 @@ impl Solver {
                 next_beam.push(node.next_node(Action::Sub, op, rank));
             }
 
-            next_beam.sort_unstable_by(|a, b| b.eval.cmp(&a.eval).then_with(|| b.score.cmp(&a.score)));
+            next_beam
+                .sort_unstable_by(|a, b| b.eval.cmp(&a.eval).then_with(|| b.score.cmp(&a.score)));
             next_beam.truncate(self.beam_size);
             self.beams[step] = next_beam;
         }
