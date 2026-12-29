@@ -7,6 +7,7 @@ use std::time::Instant;
 const N: usize = 100;
 const MAX_Q: usize = 1000;
 const MAX_H: i64 = 100;
+const TIME_LIMIT_MS: u64 = 1900;
 
 struct XorShift64 {
     state: u64,
@@ -104,6 +105,7 @@ impl Solver {
     /// Adds sign * max(0, h - |ny - y| - |nx - x|) to the grid and returns
     /// the exact change in total L1 error (after_err - before_err).
     fn add_pyramid(&mut self, y: usize, x: usize, h: i64, sign: i64) -> i64 {
+        // Return delta := the improvement in the score (smaller is better)
         let mut delta = 0i64;
         let r = h - 1;
         let y_lo = (y as i64 - r).max(0) as usize;
@@ -161,43 +163,53 @@ impl Solver {
         let mut ops = self.init_greedy(&mut rng);
         let mut curr_err = self.error();
 
-        let time_limit_ms = 1900;
-        while timer.elapsed().as_millis() < time_limit_ms {
-            let i = rng.gen_range(MAX_Q);
-            let (oy, ox, oh) = ops[i];
-
-            let elapsed = timer.elapsed().as_millis() as f64 / time_limit_ms as f64;
-            // Shrink perturbation radius over time for coarse-to-fine tuning.
-            let max_dpos = (9.0 * (1.0 - elapsed) + 1.0) as i64;
-            let max_dh = (14.0 * (1.0 - elapsed) + 1.0) as i64;
-
-            let ny = (oy as i64 + rng.gen_i64(-max_dpos, max_dpos)).clamp(0, N as i64 - 1) as usize;
-            let nx = (ox as i64 + rng.gen_i64(-max_dpos, max_dpos)).clamp(0, N as i64 - 1) as usize;
-            let nh = (oh + rng.gen_i64(-max_dh, max_dh)).clamp(1, MAX_H);
-
-            if ny == oy && nx == ox && nh == oh {
-                continue;
-            }
-
-            // Telescoping delta is exact even when old and new diamonds overlap.
-            let d1 = self.add_pyramid(oy, ox, oh, -1);
-            let d2 = self.add_pyramid(ny, nx, nh, 1);
-            let delta = d1 + d2;
-
-            if delta <= 0 {
-                ops[i] = (ny, nx, nh);
-                curr_err += delta;
-                if curr_err == 0 {
-                    break;
-                }
-            } else {
-                // Revert move
-                self.add_pyramid(ny, nx, nh, -1);
-                self.add_pyramid(oy, ox, oh, 1);
+        while timer.elapsed().as_millis() < TIME_LIMIT_MS as u128 {
+            let delta = self.local_delta_search(&timer, &mut ops, &mut rng);
+            curr_err += delta;
+            if curr_err == 0 {
+                break;
             }
         }
 
         ops
+    }
+
+    fn local_delta_search(
+        &mut self,
+        timer: &Instant,
+        ops: &mut Vec<(usize, usize, i64)>,
+        mut rng: &mut XorShift64,
+    ) -> i64 {
+        // Update the output operation
+        let index_to_change: usize = rng.gen_range(MAX_Q);
+        let (oy, ox, oh) = ops[index_to_change];
+        let elapsed = timer.elapsed().as_millis() as f64 / TIME_LIMIT_MS as f64;
+        // Shrink perturbation radius over time for coarse-to-fine tuning.
+        let max_dpos = (9.0 * (1.0 - elapsed) + 1.0) as i64;
+        let max_dh = (14.0 * (1.0 - elapsed) + 1.0) as i64;
+        // New Operation
+        let ny = (oy as i64 + rng.gen_i64(-max_dpos, max_dpos)).clamp(0, N as i64 - 1) as usize;
+        let nx = (ox as i64 + rng.gen_i64(-max_dpos, max_dpos)).clamp(0, N as i64 - 1) as usize;
+        let nh = (oh + rng.gen_i64(-max_dh, max_dh)).clamp(1, MAX_H);
+
+        if ny == oy && nx == ox && nh == oh {
+            return 0;
+        }
+
+        // Telescoping delta is exact even when old and new diamonds overlap.
+        // Deregisterd the current one and switch to the new one
+        let d1 = self.add_pyramid(oy, ox, oh, -1);
+        let d2 = self.add_pyramid(ny, nx, nh, 1);
+        let delta = d1 + d2;
+        if delta <= 0 {
+            // if the error is decreased, update the operation
+            ops[index_to_change] = (ny, nx, nh);
+        } else {
+            // if the error is increased, revert the move
+            self.add_pyramid(ny, nx, nh, -1);
+            self.add_pyramid(oy, ox, oh, 1);
+        }
+        return delta;
     }
 }
 
