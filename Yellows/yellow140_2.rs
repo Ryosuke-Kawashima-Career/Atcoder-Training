@@ -1,7 +1,7 @@
 use proconio::input;
 // AGC004B
 // Q. Find the minimum time to get all the color of slimes.
-// A. Mod
+// A. Brute force and Rotation
 struct Solver {
     // k := the number of spells to change the colors of all the slimes the player has
     x: i64,
