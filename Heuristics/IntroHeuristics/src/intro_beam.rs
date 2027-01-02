@@ -2,104 +2,132 @@ use proconio::input;
 const TYPES: usize = 26;
 const BEAM_WIDTH: usize = 100;
 // Note that days are 1-indexed.
-struct Node {
-    last_lank: usize,
-    contest_type: usize,
+
+// State holds information to calculate the score
+#[derive(Clone)]
+struct State {
+    score: i64,
+    daily_penalty: i64,
+    // last days of the contests
+    last: [usize; TYPES],
+}
+
+// One move
+#[derive(Clone, Copy)]
+struct Candidate {
+    score: i64,
+    // 1 day's penalty (Not cumulative)
+    daily_penalty: i64,
+    // the rank of the parent node (in the previous day)
+    parent: usize,
+    contest: usize,
 }
 
 struct Solver {
+    // input values
     days: usize,
     constants: Vec<i64>,
     satisfactions: Vec<Vec<i64>>,
-    // [day][rank]
-    beams: Vec<Vec<Node>>,
+    sum_c: i64,
+    // [day][rank]: stores surviving candidates for path reconstruction
+    beams: Vec<Vec<Candidate>>,
 }
 
 impl Solver {
-    fn new(c: &[i64], s: &Vec<Vec<i64>>) -> Self {
+    fn new(c: &[i64], s: &[Vec<i64>]) -> Self {
         let days = s.len();
         let constants = c.to_vec();
-        let satisfactions = s.clone();
-        let beams = vec![];
+        let satisfactions = s.to_vec();
+        let sum_c = constants.iter().sum();
+        let beams = vec![vec![]; days + 1];
         Self {
             days,
             constants,
             satisfactions,
+            sum_c,
             beams,
         }
     }
 
-    fn get_score(&self, mut current_day: usize, mut current_rank: usize) -> i64 {
-        let mut score: i64 = 0;
-        // Get the history of the past decisions like LinkedList
-        let mut current_node: &Node = &self.beams[current_day][current_rank];
-        while current_day > 0 {
-            score += self.get_contest_score(current_day, current_rank, current_node.contest_type);
-            let prev_rank: usize = self.beams[current_day][current_node.last_rank].last_rank;
-            let prev_node: &Node = &self.beams[current_day][prev_rank];
-            current_node = prev_node;
-            current_day -= 1;
-            current_rank = prev_rank;
-        }
-        score += self.get_contest_score(current_day, current_rank, current_node.contest_type);
-        score
+    fn get_daily_penalty(&self, day: usize, state: &State, curr_type: usize) -> i64 {
+        // Penalty is subtracted for curr_type since it was chosen (last day has been updated)
+        state.daily_penalty + self.sum_c
+            - self.constants[curr_type] * (day - state.last[curr_type]) as i64
     }
 
-    fn get_contest_score(
-        &self,
-        current_day: usize,
-        mut current_rank: usize,
-        contest_type: usize,
-    ) -> i64 {
-        // Sub function of `get_score`
-        let mut penalty: i64 = 0;
-        let mut last_day: usize = 0;
-        for day in 1..=current_day {
-            if self.beams[day - 1][current_rank].contest_type == contest_type {
-                last_day = day;
-            }
-            penalty += self.constants[contest_type] * (day - last_day) as i64;
-        }
-        -penalty
-    }
+    fn seed(&mut self) -> usize {
+        // Rolling beam stores only the current day's states (saves memory).
+        let mut beam: Vec<State> = vec![State {
+            score: 0,
+            daily_penalty: 0,
+            last: [0; TYPES],
+        }];
 
-    fn seed(&mut self) {
-        // greedy algorithm to get the contest to hold
-        // With a beam search implementation
         for day in 1..=self.days {
-            let mut max_score: i64 = i64::MIN;
-            let mut max_contest: usize = 0;
-            for contest_type in 0..TYPES {
-                // Choose the type which can yield the highest score.
-                let score: i64 = self.get_score(day, 0, contest_type);
-                if max_score < score {
-                    max_score = score;
-                    max_contest = contest_type;
+            // beam: [types][days]
+            let mut candidates: Vec<Candidate> = Vec::with_capacity(beam.len() * TYPES);
+            for (parent, state) in beam.iter().enumerate() {
+                for curr_type in 0..TYPES {
+                    // Calculate the change by the day's action
+                    let next_daily_penalty = self.get_daily_penalty(day, state, curr_type);
+                    let next_score =
+                        state.score + self.satisfactions[day - 1][curr_type] - next_daily_penalty;
+                    candidates.push(Candidate {
+                        score: next_score,
+                        daily_penalty: next_daily_penalty,
+                        parent,
+                        contest: curr_type,
+                    });
                 }
             }
+
+            // Guard against day 1 where candidates.len() (26) < BEAM_WIDTH (100).
+            if candidates.len() > BEAM_WIDTH {
+                candidates.select_nth_unstable_by(BEAM_WIDTH, |a, b| b.score.cmp(&a.score));
+                // Choose Top Nth
+                candidates.truncate(BEAM_WIDTH);
+            }
+
+            // candidates.len() == beam.len() * TYPES
+            let mut next_beam: Vec<State> = Vec::with_capacity(candidates.len());
+            for cand in &candidates {
+                let mut next_last = beam[cand.parent].last;
+                next_last[cand.contest] = day;
+                next_beam.push(State {
+                    score: cand.score,
+                    daily_penalty: cand.daily_penalty,
+                    last: next_last,
+                });
+            }
+
+            self.beams[day] = candidates;
+            beam = next_beam;
         }
+
+        // select_nth_unstable_by does not guarantee index 0 is the maximum.
+        beam.iter()
+            .enumerate()
+            .max_by_key(|&(_, s)| s.score)
+            .map(|(i, _)| i)
+            .unwrap_or(0)
     }
 
-    fn solve(&self) -> Vec<usize> {
-        let mut result: Vec<usize> = Vec::new();
-        let mut currnet_rank: usize = 0;
-        let mut currnet_node: &Node = &self.beams[self.days][0];
-        let mut current_day: usize = self.days;
-        while current_day > 0 {
-            result.push(currnet_node.contest_type);
-            let prev_rank: usize = currnet_node.last_rank;
-            let prev_node: &Node = &self.beams[current_day - 1][prev_rank];
-            currnet_node = prev_node;
-            current_day -= 1;
-            currnet_rank = prev_rank;
+    fn solve(&mut self) -> Vec<usize> {
+        let mut best_idx = self.seed();
+        let mut result: Vec<usize> = Vec::with_capacity(self.days);
+        for curr_day in (1..=self.days).rev() {
+            let node = self.beams[curr_day][best_idx];
+            result.push(node.contest);
+            best_idx = node.parent;
         }
+        result.reverse();
         result
     }
 }
 
 fn main() {
     input! {d: usize, c: [i64; TYPES], s: [[i64; TYPES]; d]}
-    let solver = Solver::new(&c, &s);
+    let mut solver = Solver::new(&c, &s);
     let ans: Vec<usize> = solver.solve();
     for &contest in ans.iter() {
         println!("{}", contest + 1);
